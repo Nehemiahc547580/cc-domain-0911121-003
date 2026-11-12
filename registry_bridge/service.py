@@ -1,7 +1,7 @@
 import json
 
 from registry_bridge.errors import InvalidMessage
-from registry_bridge.feeds import importer, receiver
+from registry_bridge.feeds import importer, notify, receiver
 from registry_bridge.feeds.message import decode_json, integer, strict_object
 from registry_bridge.ledger import audit, issuers, leases
 from registry_bridge.query import catalog, consumer, exporting
@@ -23,6 +23,12 @@ class RegistryService:
             'event.pending': self.event_pending,
             'event.drain': self.event_drain,
             'event.skip': self.event_skip,
+            'notification.key_add': self.notification_key_add,
+            'notification.key_revoke': self.notification_key_revoke,
+            'notification.keys': self.notification_keys,
+            'notification.accept': self.notification_accept,
+            'notification.receipt': self.notification_receipt,
+            'notification.conflicts': self.notification_conflicts,
             'import.feed': self.import_feed,
             'import.history': self.import_history,
             'deadletter.list': self.deadletter_list,
@@ -112,6 +118,40 @@ class RegistryService:
     def event_skip(self, p):
         self.fields(p, ('event_id', 'reason'), ('actor',))
         return resolution.skip_rejected(self.store, **p)
+
+    def notification_key_add(self, p):
+        self.fields(p, ('key_id', 'source', 'secret'), ('actor',))
+        return notify.add_key(self.store, **p)
+
+    def notification_key_revoke(self, p):
+        self.fields(p, ('key_id',), ('actor',))
+        return notify.revoke_key(self.store, **p)
+
+    def notification_keys(self, p):
+        self.fields(p, (), ('source',))
+        return notify.list_keys(self.store, **p)
+
+    def notification_accept(self, p):
+        self.fields(p, ('body', 'key_id', 'sent_at', 'signature'), ('window', 'drain_limit'))
+        if not isinstance(p['body'], str):
+            raise InvalidMessage('Notification body must be the exact request text')
+        sent_at = p['sent_at']
+        if isinstance(sent_at, bool) or not isinstance(sent_at, (str, int)):
+            raise InvalidMessage('sent_at must be the exact X-Sent-At header text')
+        return notify.accept(
+            self.store, p['body'].encode('utf-8'),
+            key_id=p['key_id'], sent_at=str(sent_at), signature=p['signature'],
+            window=p.get('window', notify.DEFAULT_REPLAY_WINDOW),
+            drain_limit=p.get('drain_limit', 1000),
+        )
+
+    def notification_receipt(self, p):
+        self.fields(p, ('source', 'request_id'))
+        return notify.receipt(self.store, **p)
+
+    def notification_conflicts(self, p):
+        self.fields(p, (), ('source', 'limit'))
+        return notify.list_conflicts(self.store, **p)
 
     def import_feed(self, p):
         self.fields(p, ('content', 'source'), ('format', 'atomic'))

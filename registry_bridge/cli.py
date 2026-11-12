@@ -48,6 +48,10 @@ def parser():
     backup.add_argument('path')
     commands.add_parser('check')
     commands.add_parser('rebuild')
+    serve = commands.add_parser('serve')
+    serve.add_argument('--host', default='127.0.0.1')
+    serve.add_argument('--port', type=int, default=8070)
+    serve.add_argument('--window', type=int, default=300)
     demo = commands.add_parser('demo')
     demo.add_argument('--fixture', required=True)
     return result
@@ -132,10 +136,34 @@ def run_demo(store, fixture):
     }
 
 
+def serve_command(args, stderr):
+    from registry_bridge.server import NotificationServer
+    try:
+        with Store(args.db, check_same_thread=False) as store:
+            server = NotificationServer((args.host, args.port), store, window=args.window)
+            host, port = server.server_address[:2]
+            stderr.write(canonical({'ok': True, 'listening': f'{host}:{port}', 'replay_window': args.window}) + '\n')
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
+        return 0
+    except RegistryError as exc:
+        stderr.write(canonical({'ok': False, 'error': exc.as_dict()}) + '\n')
+        return 2
+    except (OSError, sqlite3.Error) as exc:
+        stderr.write(canonical({'ok': False, 'error': {'code': 'storage_error', 'message': str(exc)}}) + '\n')
+        return 3
+
+
 def main(argv=None, stdout=None, stderr=None):
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
     args = parser().parse_args(argv)
+    if args.command == 'serve':
+        return serve_command(args, stderr)
     try:
         with Store(args.db) as store:
             result = dispatch(store, args)

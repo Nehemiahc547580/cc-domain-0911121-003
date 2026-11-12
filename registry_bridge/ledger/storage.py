@@ -5,7 +5,7 @@ from pathlib import Path
 
 from registry_bridge.errors import IntegrityFailure, InvalidMessage
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DDL = '''
 CREATE TABLE IF NOT EXISTS issuers(
  issuer TEXT PRIMARY KEY, display_name TEXT NOT NULL, enabled INTEGER NOT NULL,
@@ -64,6 +64,24 @@ CREATE TABLE IF NOT EXISTS export_jobs(
  export_id TEXT PRIMARY KEY, consumer TEXT NOT NULL, lower_position INTEGER NOT NULL,
  upper_position INTEGER NOT NULL, digest TEXT NOT NULL, row_count INTEGER NOT NULL,
  created_at TEXT NOT NULL, acknowledged_at TEXT);
+CREATE TABLE IF NOT EXISTS notification_keys(
+ key_id TEXT PRIMARY KEY, source TEXT NOT NULL, secret TEXT NOT NULL,
+ secret_sha256 TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'active',
+ created_at TEXT NOT NULL, revoked_at TEXT);
+CREATE INDEX IF NOT EXISTS notification_keys_source ON notification_keys(source,state);
+CREATE TABLE IF NOT EXISTS notification_requests(
+ request_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+ source TEXT NOT NULL, request_id TEXT NOT NULL, content_sha256 TEXT NOT NULL,
+ sent_at TEXT NOT NULL, key_id TEXT NOT NULL, received_at TEXT NOT NULL,
+ UNIQUE(source,request_id));
+CREATE TABLE IF NOT EXISTS notification_items(
+ request_pk INTEGER NOT NULL REFERENCES notification_requests(request_pk),
+ item_index INTEGER NOT NULL, event_id TEXT, issuer TEXT, status TEXT NOT NULL,
+ error TEXT, conflict_id TEXT, PRIMARY KEY(request_pk,item_index));
+CREATE TABLE IF NOT EXISTS notification_request_conflicts(
+ source TEXT NOT NULL, request_id TEXT NOT NULL, incoming_sha256 TEXT NOT NULL,
+ existing_sha256 TEXT NOT NULL, received_at TEXT NOT NULL,
+ PRIMARY KEY(source,request_id,incoming_sha256));
 '''
 
 
@@ -72,7 +90,7 @@ def utcnow():
 
 
 class Store:
-    def __init__(self, path, *, timeout=5.0, clock=utcnow):
+    def __init__(self, path, *, timeout=5.0, clock=utcnow, check_same_thread=True):
         self.path = str(path)
         self.clock = clock
         if self.path != ':memory:':
@@ -81,6 +99,7 @@ class Store:
                 raise InvalidMessage('Database parent directory does not exist')
         self.connection = sqlite3.connect(
             self.path, timeout=timeout, isolation_level=None,
+            check_same_thread=check_same_thread,
         )
         self.connection.row_factory = sqlite3.Row
         self.connection.execute('PRAGMA foreign_keys=ON')
@@ -92,7 +111,7 @@ class Store:
 
     def _initialize(self):
         version = self.connection.execute('PRAGMA user_version').fetchone()[0]
-        if version not in (0, SCHEMA_VERSION):
+        if version > SCHEMA_VERSION:
             self.close()
             raise IntegrityFailure('Unsupported database schema', context={'version': version})
         self.connection.executescript(DDL)
